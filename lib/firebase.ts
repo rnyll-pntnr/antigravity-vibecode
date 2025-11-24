@@ -28,8 +28,8 @@ const storage = getStorage(app);
 
 if (typeof window !== "undefined") {
     if (process.env.NEXT_PUBLIC_FIREBASE_API_KEY) {
-        console.log("Firebase initialized with API Key starting with:", process.env.NEXT_PUBLIC_FIREBASE_API_KEY.substring(0, 5));
-        console.log("Firestore initialized with persistent cache and forced long polling.");
+        // console.log("Firebase initialized with API Key starting with:", process.env.NEXT_PUBLIC_FIREBASE_API_KEY.substring(0, 5));
+        // console.log("Firestore initialized with persistent cache and forced long polling.");
     } else {
         console.warn("Firebase initialized with MOCK config. Firestore operations will likely fail.");
     }

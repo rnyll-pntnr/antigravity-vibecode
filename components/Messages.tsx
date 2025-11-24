@@ -107,11 +107,11 @@ export default function Messages({
     useEffect(() => {
         if (!currentUserId) return;
 
-        console.log("Setting up Firestore listener for contacts...");
+        // console.log("Setting up Firestore listener for contacts...");
         const q = query(collection(db, "users", currentUserId, "contacts"), orderBy("created_at", "desc"));
 
         const unsubscribe = onSnapshot(q, (snapshot) => {
-            console.log(`Firestore snapshot received. Docs count: ${snapshot.docs.length}. Has pending writes: ${snapshot.metadata.hasPendingWrites}`);
+            // console.log(`Firestore snapshot received. Docs count: ${snapshot.docs.length}. Has pending writes: ${snapshot.metadata.hasPendingWrites}`);
             const fetchedContacts: Contact[] = snapshot.docs.map(doc => {
                 const data = doc.data();
                 return {
@@ -178,7 +178,7 @@ export default function Messages({
         const channel = pusher.subscribe(channelName);
 
         channel.bind("new-message", (data: { id?: number; senderId: string; text: string; time: string; senderName?: string; senderAvatar?: string }) => {
-            console.log("Received message:", data);
+            // console.log("Received message:", data);
 
             const newMessage: Message = {
                 id: data.id || Date.now(),
@@ -333,7 +333,7 @@ export default function Messages({
 
     const handleAddContact = async (e: React.FormEvent) => {
         e.preventDefault();
-        console.log("Attempting to add contact:", { newContactName, newContactPusherId, currentUserId });
+        // console.log("Attempting to add contact:", { newContactName, newContactPusherId, currentUserId });
 
         if (!newContactName.trim() || !newContactPusherId.trim()) {
             setToast({ message: "Please fill in all fields", type: "warning" });
@@ -361,7 +361,7 @@ export default function Messages({
         setIsAddingContact(true);
 
         try {
-            console.log("Saving to Firestore collection:", `users/${currentUserId}/contacts`);
+            // console.log("Saving to Firestore collection:", `users/${currentUserId}/contacts`);
 
             // Create a timeout promise
             const timeout = new Promise((_, reject) =>
@@ -378,7 +378,7 @@ export default function Messages({
                     }),
                     timeout
                 ]);
-                console.log("Successfully saved to Firestore (Server Ack)");
+                // console.log("Successfully saved to Firestore (Server Ack)");
                 setToast({ message: "Contact added successfully", type: "success" });
             } catch (error: any) {
                 if (error.message === "Request timed out") {
