@@ -6,6 +6,7 @@ import Pusher from "pusher-js";
 import { db } from "@/lib/firebase";
 import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy, deleteDoc, doc, updateDoc } from "firebase/firestore";
 import Toast, { ToastType } from "./Toast";
+import { useNotification } from "@/context/NotificationContext";
 
 export interface Contact {
     id: string;
@@ -16,6 +17,7 @@ export interface Contact {
     time: string;
     unread: number;
     online: boolean;
+    isOptimistic?: boolean;
 }
 
 export interface Message {
@@ -67,6 +69,7 @@ export default function Messages({
         contactName: null
     });
     const [isDeleting, setIsDeleting] = useState(false);
+    const { addNotification, requestPermission, showDesktopNotification } = useNotification();
 
     const contactsRef = useRef(contacts);
     useEffect(() => {
@@ -95,6 +98,11 @@ export default function Messages({
         return () => window.removeEventListener("keydown", handleKeyDown);
     }, []);
 
+    // Request Notification Permission
+    useEffect(() => {
+        requestPermission();
+    }, []);
+
     // Fetch Contacts from Firestore
     useEffect(() => {
         if (!currentUserId) return;
@@ -119,12 +127,26 @@ export default function Messages({
             });
 
             setContacts(prevContacts => {
-                return fetchedContacts.map(fc => {
-                    const existing = prevContacts.find(pc => pc.id === fc.id);
+                const mergedContacts = fetchedContacts.map(fc => {
+                    const existing = prevContacts.find(pc => pc.id === fc.id || pc.pusherId === fc.pusherId);
                     if (existing) {
                         return { ...fc, lastMessage: existing.lastMessage, time: existing.time, unread: existing.unread, online: existing.online };
                     }
                     return fc;
+                });
+
+                // Preserve optimistic contacts that are not yet in Firestore
+                const optimisticContacts = prevContacts.filter(pc =>
+                    pc.isOptimistic && !mergedContacts.some(mc => mc.pusherId === pc.pusherId)
+                );
+
+                // Deduplicate by pusherId (preferring Firestore/merged ones)
+                const allContacts = [...optimisticContacts, ...mergedContacts];
+                const uniqueContacts = Array.from(new Map(allContacts.map(c => [c.pusherId, c])).values());
+
+                return uniqueContacts.sort((a, b) => {
+                    // Sort by time/recent message if possible, or fallback to existing order
+                    return 0;
                 });
             });
         }, (error) => {
@@ -166,6 +188,23 @@ export default function Messages({
                 isMe: false
             };
 
+            // Handle Notifications
+            const senderContact = contactsRef.current.find(c => c.pusherId === data.senderId);
+            const isChatOpen = senderContact && senderContact.id === selectedContactId;
+            const isWindowFocused = document.visibilityState === "visible";
+
+            if (!isChatOpen || !isWindowFocused) {
+                showDesktopNotification(`New message from ${data.senderName || "Unknown"}`, {
+                    body: data.text,
+                    icon: data.senderAvatar
+                });
+                addNotification({
+                    title: `New message from ${data.senderName || "Unknown"}`,
+                    message: data.text,
+                    link: "/dashboard/messages"
+                });
+            }
+
             setContacts(prevContacts => {
                 const contactExists = prevContacts.find(c => c.pusherId === data.senderId);
 
@@ -199,8 +238,18 @@ export default function Messages({
                         lastMessage: data.text,
                         time: data.time,
                         unread: 1,
-                        online: true
+                        online: true,
+                        isOptimistic: true
                     };
+
+                    // Save to Firestore
+                    addDoc(collection(db, "users", currentUserId, "contacts"), {
+                        display_name: data.senderName || "Unknown",
+                        user_id: data.senderId,
+                        avatar: data.senderAvatar || null,
+                        created_at: serverTimestamp()
+                    }).catch(err => console.error("Error saving new contact:", err));
+
                     return [newContact, ...prevContacts];
                 }
             });
