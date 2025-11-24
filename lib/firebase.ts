@@ -1,5 +1,7 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
+import { getStorage } from "firebase/storage";
 
 const firebaseConfig = {
     apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "mock_key",
@@ -10,15 +12,27 @@ const firebaseConfig = {
     appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "1:123456789:web:abcdef",
 };
 
-import { getFirestore } from "firebase/firestore";
-import { getStorage } from "firebase/storage";
-import { getAnalytics } from "firebase/analytics";
-
 // Initialize Firebase
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 const auth = getAuth(app);
-const db = getFirestore(app);
-const storage = getStorage(app);
-const analytics = typeof window !== "undefined" ? getAnalytics(app) : null;
 
-export { app, auth, db, storage, analytics };
+// Initialize Firestore with persistent cache and forced long polling
+const db = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager()
+    }),
+    experimentalForceLongPolling: true,
+});
+
+const storage = getStorage(app);
+
+if (typeof window !== "undefined") {
+    if (process.env.NEXT_PUBLIC_FIREBASE_API_KEY) {
+        console.log("Firebase initialized with API Key starting with:", process.env.NEXT_PUBLIC_FIREBASE_API_KEY.substring(0, 5));
+        console.log("Firestore initialized with persistent cache and forced long polling.");
+    } else {
+        console.warn("Firebase initialized with MOCK config. Firestore operations will likely fail.");
+    }
+}
+
+export { app, auth, db, storage };

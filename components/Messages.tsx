@@ -1,8 +1,11 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Search, Send, Plus, X, UserPlus } from "lucide-react";
+import { Search, Send, Plus, X, UserPlus, Loader2 } from "lucide-react";
 import Pusher from "pusher-js";
+import { db } from "@/lib/firebase";
+import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy } from "firebase/firestore";
+import Toast, { ToastType } from "./Toast";
 
 export interface Contact {
     id: string;
@@ -48,6 +51,10 @@ export default function Messages({
     const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
     const [newContactName, setNewContactName] = useState("");
     const [newContactPusherId, setNewContactPusherId] = useState("");
+    const [isAddingContact, setIsAddingContact] = useState(false);
+
+    // Toast State
+    const [toast, setToast] = useState<{ message: string; type: ToastType } | null>(null);
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -70,6 +77,46 @@ export default function Messages({
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
     }, []);
+
+    // Fetch Contacts from Firestore
+    useEffect(() => {
+        if (!currentUserId) return;
+
+        console.log("Setting up Firestore listener for contacts...");
+        const q = query(collection(db, "users", currentUserId, "contacts"), orderBy("created_at", "desc"));
+
+        const unsubscribe = onSnapshot(q, (snapshot) => {
+            console.log(`Firestore snapshot received. Docs count: ${snapshot.docs.length}. Has pending writes: ${snapshot.metadata.hasPendingWrites}`);
+            const fetchedContacts: Contact[] = snapshot.docs.map(doc => {
+                const data = doc.data();
+                return {
+                    id: doc.id,
+                    pusherId: data.user_id,
+                    name: data.display_name,
+                    avatar: `https://i.pravatar.cc/150?u=${data.user_id}`,
+                    lastMessage: "New contact",
+                    time: "",
+                    unread: 0,
+                    online: false
+                };
+            });
+
+            setContacts(prevContacts => {
+                return fetchedContacts.map(fc => {
+                    const existing = prevContacts.find(pc => pc.id === fc.id);
+                    if (existing) {
+                        return { ...fc, lastMessage: existing.lastMessage, time: existing.time, unread: existing.unread, online: existing.online };
+                    }
+                    return fc;
+                });
+            });
+        }, (error) => {
+            console.error("Error fetching contacts from Firestore:", error);
+            setToast({ message: "Failed to sync contacts", type: "error" });
+        });
+
+        return () => unsubscribe();
+    }, [currentUserId]);
 
     // Pusher Subscription
     useEffect(() => {
@@ -94,9 +141,6 @@ export default function Messages({
         channel.bind("new-message", (data: { id?: number; senderId: string; text: string; time: string; senderName?: string; senderAvatar?: string }) => {
             console.log("Received message:", data);
 
-            // Check if the message is from the currently selected contact
-            // We need to know who sent it. data.senderId
-
             const newMessage: Message = {
                 id: data.id || Date.now(),
                 senderId: data.senderId,
@@ -105,12 +149,6 @@ export default function Messages({
                 isMe: false
             };
 
-            // Update messages if we are chatting with this person
-            // Note: In a real app we'd filter messages by conversation ID or sender
-            // Here we assume if we are selected on the sender, we show it.
-            // But wait, if I select Alice, and Bob sends me a message, I shouldn't see it in Alice's chat.
-
-            // We need to update contacts list (last message, unread count) regardless
             setContacts(prevContacts => {
                 const contactExists = prevContacts.find(c => c.pusherId === data.senderId);
 
@@ -122,13 +160,12 @@ export default function Messages({
                                 lastMessage: data.text,
                                 time: data.time,
                                 unread: selectedContactId === c.id ? 0 : c.unread + 1,
-                                online: true // Set online when they send a message
+                                online: true
                             };
                         }
                         return c;
                     });
                 } else {
-                    // New contact!
                     const newContact: Contact = {
                         id: Date.now().toString(),
                         pusherId: data.senderId,
@@ -143,26 +180,7 @@ export default function Messages({
                 }
             });
 
-            // Update messages state so it appears in the chat window
             setMessages(prevMessages => [...prevMessages, newMessage]);
-
-            // If we are currently viewing this contact, add the message
-            // We need to check if selectedContactId matches the contact who sent this.
-            // But we only have selectedContactId (our local ID) and data.senderId (pusher ID).
-            // We need to find the contact first.
-
-            // We can't access the latest selectedContactId easily inside this callback without refs or functional updates.
-            // But we can use setMessages with a functional update that checks the current selected contact? 
-            // No, setMessages doesn't know about selectedContactId.
-
-            // Actually, we can just add it to the global messages store if we had one.
-            // Since we only have one `messages` state which seems to be for the *current* conversation in this simple implementation,
-            // we have a problem: `messages` state is currently holding ALL messages or just for the selected one?
-            // The initial implementation had `MOCK_MESSAGES` which seemed to be a mix.
-            // But usually `messages` state should be filtered.
-
-            // Let's assume `messages` state is for the *currently open* chat.
-            // So we should only update `messages` if the sender is the current contact.
         });
 
         channel.bind("typing", (data: { senderId: string; isTyping: boolean }) => {
@@ -177,78 +195,75 @@ export default function Messages({
             });
         });
 
-        // We need to handle the "add to current messages" logic.
-        // Since we can't easily access selectedContactId here, we might need a ref or a different structure.
-        // For simplicity in this refactor, I'll use a Ref for selectedContactId.
-
         return () => {
             pusher.unsubscribe(channelName);
             pusher.disconnect();
         };
-    }, [currentUserId]); // We can't depend on selectedContactId here or we'd resubscribe constantly.
-
-    // Use a ref to track selected contact for the event handler
-    const selectedContactIdRef = useRef(selectedContactId);
-    useEffect(() => {
-        selectedContactIdRef.current = selectedContactId;
-    }, [selectedContactId]);
-
-    // We need another effect to listen to the event? No, the bind is already there.
-    // But the bind closure captures the initial state.
-    // We should use a ref for the callback or just update the state globally and filter in render?
-    // Better: Update a global "allMessages" store, or just hack it for this demo.
-
-    // Let's try to update the `messages` state only if it matches.
-    // But `messages` state is local.
-
-    // Actually, the previous implementation just had `messages` as a list of ALL messages.
-    // And it filtered them? No, `MOCK_MESSAGES` was just a list.
-    // The render loop: `{messages.map...}`
-    // It didn't filter by contact ID! The previous code just showed ALL messages in `MOCK_MESSAGES`.
-    // That's a bug in the previous code or a simplification.
-    // I should fix that. I should filter messages by `contactId` or `senderId`.
-
-    // Let's improve the data model slightly.
-    // We'll keep `messages` as ALL messages, and filter in the render.
+    }, [currentUserId, selectedContactId]);
 
     const filteredMessages = messages.filter(m => {
         if (!selectedContactId) return false;
         const contact = contacts.find(c => c.id === selectedContactId);
         if (!contact) return false;
-
-        // Show message if sender is the contact OR if sender is 'me' and we sent it TO this contact?
-        // The `Message` interface doesn't have `recipientId`.
-        // We need to add `recipientId` to `Message` or `conversationId`.
-
-        // For this demo, let's assume `senderId` is enough if it's incoming.
-        // But for outgoing, we need to know who it was sent to.
-        // I'll add `recipientId` to the Message interface locally.
         return (m.senderId === contact.pusherId) || (m.isMe && m.recipientId === contact.pusherId);
     });
 
-    // Wait, the previous mock data didn't have recipientId.
-    // I'll patch it.
-
-    const handleAddContact = (e: React.FormEvent) => {
+    const handleAddContact = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!newContactName.trim() || !newContactPusherId.trim()) return;
+        console.log("Attempting to add contact:", { newContactName, newContactPusherId, currentUserId });
 
-        const newContact: Contact = {
-            id: Date.now().toString(),
-            pusherId: newContactPusherId,
-            name: newContactName,
-            avatar: `https://i.pravatar.cc/150?u=${Date.now()}`,
-            lastMessage: "New contact",
-            time: "Just now",
-            unread: 0,
-            online: false
-        };
+        if (!newContactName.trim() || !newContactPusherId.trim()) {
+            setToast({ message: "Please fill in all fields", type: "warning" });
+            return;
+        }
 
-        setContacts([newContact, ...contacts]);
-        setNewContactName("");
-        setNewContactPusherId("");
-        setIsAddContactModalOpen(false);
-        setSelectedContactId(newContact.id);
+        if (!currentUserId) {
+            console.error("No currentUserId found");
+            setToast({ message: "You must be logged in to add contacts.", type: "error" });
+            return;
+        }
+
+        setIsAddingContact(true);
+
+        try {
+            console.log("Saving to Firestore collection:", `users/${currentUserId}/contacts`);
+
+            // Create a timeout promise
+            const timeout = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Request timed out")), 5000)
+            );
+
+            // Race the addDoc against the timeout
+            try {
+                await Promise.race([
+                    addDoc(collection(db, "users", currentUserId, "contacts"), {
+                        display_name: newContactName,
+                        user_id: newContactPusherId,
+                        created_at: serverTimestamp()
+                    }),
+                    timeout
+                ]);
+                console.log("Successfully saved to Firestore (Server Ack)");
+                setToast({ message: "Contact added successfully", type: "success" });
+            } catch (error: any) {
+                if (error.message === "Request timed out") {
+                    console.warn("Firestore write timed out, but checking local cache...");
+                    setToast({ message: "Contact added locally. Syncing with server...", type: "info" });
+                } else {
+                    throw error;
+                }
+            }
+
+            setNewContactName("");
+            setNewContactPusherId("");
+            setIsAddContactModalOpen(false);
+        } catch (error) {
+            console.error("Error saving contact to Firestore: ", error);
+            const errorMessage = error instanceof Error ? error.message : "Unknown error";
+            setToast({ message: `Failed to save contact: ${errorMessage}`, type: "error" });
+        } finally {
+            setIsAddingContact(false);
+        }
     };
 
     const handleSendMessage = async () => {
@@ -293,7 +308,7 @@ export default function Messages({
             });
         } catch (error) {
             console.error("Failed to send message", error);
-            // Maybe show error toast
+            setToast({ message: "Failed to send message", type: "error" });
         }
     };
 
@@ -305,14 +320,9 @@ export default function Messages({
         const contact = contacts.find(c => c.id === selectedContactId);
         if (!contact) return;
 
-        // Clear existing timeout
         if (typingTimeoutRef.current) {
             clearTimeout(typingTimeoutRef.current);
         }
-
-        // Send typing started event (throttled in a real app, but here we just send it)
-        // Ideally we only send if we weren't already typing, or every X seconds.
-        // For simplicity, we'll send it now and set a timeout to send "stopped".
 
         try {
             await fetch("/api/pusher/typing", {
@@ -328,7 +338,6 @@ export default function Messages({
             console.error("Failed to send typing event", error);
         }
 
-        // Set timeout to stop typing
         typingTimeoutRef.current = setTimeout(async () => {
             try {
                 await fetch("/api/pusher/typing", {
@@ -346,15 +355,18 @@ export default function Messages({
         }, 2000);
     };
 
-    // We need to handle incoming messages in the effect and add them to `messages` with the right recipientId/senderId
-    // I'll update the effect to add to `messages`.
-
-    // Re-writing the effect logic inside the component string below...
-
     const currentContact = contacts.find(c => c.id === selectedContactId);
 
     return (
         <div className={`bg-white dark:bg-gray-800 overflow-hidden flex border border-gray-200 dark:border-gray-700 relative ${className}`} style={{ height: 'calc(100vh - 100px)' }}>
+
+            {toast && (
+                <Toast
+                    message={toast.message}
+                    type={toast.type}
+                    onClose={() => setToast(null)}
+                />
+            )}
 
             {/* Add Contact Modal */}
             {isAddContactModalOpen && (
@@ -378,6 +390,7 @@ export default function Messages({
                                     className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
                                     placeholder="Enter name"
                                     autoFocus
+                                    disabled={isAddingContact}
                                 />
                             </div>
                             <div>
@@ -390,15 +403,25 @@ export default function Messages({
                                     onChange={(e) => setNewContactPusherId(e.target.value)}
                                     className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
                                     placeholder="Enter User ID"
+                                    disabled={isAddingContact}
                                 />
                             </div>
                             <button
                                 type="submit"
-                                disabled={!newContactName.trim() || !newContactPusherId.trim()}
+                                disabled={!newContactName.trim() || !newContactPusherId.trim() || isAddingContact}
                                 className="w-full flex items-center justify-center py-2 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                             >
-                                <UserPlus size={18} className="mr-2" />
-                                Add Contact
+                                {isAddingContact ? (
+                                    <>
+                                        <Loader2 size={18} className="mr-2 animate-spin" />
+                                        Adding...
+                                    </>
+                                ) : (
+                                    <>
+                                        <UserPlus size={18} className="mr-2" />
+                                        Add Contact
+                                    </>
+                                )}
                             </button>
                         </form>
                     </div>
