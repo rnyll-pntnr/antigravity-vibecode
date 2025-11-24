@@ -27,7 +27,7 @@ export default function DashboardPage() {
     }
 
     return (
-        <div className="bg-white overflow-hidden min-h-screen">
+        <div className="bg-white overflow-hidden h-[calc(100vh-65px)]">
             <div className="px-4 py-5 sm:p-6">
                 <h1 className="text-3xl font-bold text-gray-900 mb-4">
                     Welcome to your Dashboard!

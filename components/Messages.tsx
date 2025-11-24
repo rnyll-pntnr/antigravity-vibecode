@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { Search, Send, Plus, X, UserPlus, Loader2, Trash2 } from "lucide-react";
 import Pusher from "pusher-js";
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy, deleteDoc, doc } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy, deleteDoc, doc, updateDoc } from "firebase/firestore";
 import Toast, { ToastType } from "./Toast";
 
 export interface Contact {
@@ -31,6 +31,8 @@ interface MessagesProps {
     initialContacts?: Contact[];
     initialMessages?: Message[];
     currentUserId?: string;
+    currentUserName?: string | null;
+    currentUserAvatar?: string | null;
     className?: string;
 }
 
@@ -38,6 +40,8 @@ export default function Messages({
     initialContacts = [],
     initialMessages = [],
     currentUserId,
+    currentUserName,
+    currentUserAvatar,
     className = ""
 }: MessagesProps) {
     const [contacts, setContacts] = useState<Contact[]>(initialContacts);
@@ -63,6 +67,11 @@ export default function Messages({
         contactName: null
     });
     const [isDeleting, setIsDeleting] = useState(false);
+
+    const contactsRef = useRef(contacts);
+    useEffect(() => {
+        contactsRef.current = contacts;
+    }, [contacts]);
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -101,7 +110,7 @@ export default function Messages({
                     id: doc.id,
                     pusherId: data.user_id,
                     name: data.display_name,
-                    avatar: `https://i.pravatar.cc/150?u=${data.user_id}`,
+                    avatar: data.avatar || `https://i.pravatar.cc/150?u=${data.user_id}`,
                     lastMessage: "New contact",
                     time: "",
                     unread: 0,
@@ -161,6 +170,13 @@ export default function Messages({
                 const contactExists = prevContacts.find(c => c.pusherId === data.senderId);
 
                 if (contactExists) {
+                    // Update Firestore if avatar changed
+                    if (data.senderAvatar && contactExists.avatar !== data.senderAvatar) {
+                        updateDoc(doc(db, "users", currentUserId, "contacts", contactExists.id), {
+                            avatar: data.senderAvatar
+                        }).catch(err => console.error("Error updating avatar:", err));
+                    }
+
                     return prevContacts.map(c => {
                         if (c.pusherId === data.senderId) {
                             return {
@@ -168,7 +184,8 @@ export default function Messages({
                                 lastMessage: data.text,
                                 time: data.time,
                                 unread: selectedContactId === c.id ? 0 : c.unread + 1,
-                                online: true
+                                online: true,
+                                avatar: data.senderAvatar || c.avatar
                             };
                         }
                         return c;
@@ -371,8 +388,8 @@ export default function Messages({
                     senderId: currentUserId,
                     recipientId: contact.pusherId,
                     time: newMessage.time,
-                    senderName: "Me", // In real app, get from user profile
-                    senderAvatar: "https://i.pravatar.cc/150?u=me" // In real app, get from user profile
+                    senderName: currentUserName || "Unknown",
+                    senderAvatar: currentUserAvatar || `https://i.pravatar.cc/150?u=${currentUserId}`
                 })
             });
         } catch (error) {
@@ -427,7 +444,7 @@ export default function Messages({
     const currentContact = contacts.find(c => c.id === selectedContactId);
 
     return (
-        <div className={`bg-white dark:bg-gray-800 overflow-hidden flex border border-gray-200 dark:border-gray-700 relative ${className}`} style={{ height: 'calc(100vh - 100px)' }}>
+        <div className={`bg-white dark:bg-gray-800 overflow-hidden flex border border-gray-200 dark:border-gray-700 relative ${className}`}>
 
             {toast && (
                 <Toast
