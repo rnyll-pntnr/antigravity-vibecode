@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Search, Send, Plus, X, UserPlus, Loader2 } from "lucide-react";
+import { Search, Send, Plus, X, UserPlus, Loader2, Trash2 } from "lucide-react";
 import Pusher from "pusher-js";
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy, deleteDoc, doc } from "firebase/firestore";
 import Toast, { ToastType } from "./Toast";
 
 export interface Contact {
@@ -55,6 +55,14 @@ export default function Messages({
 
     // Toast State
     const [toast, setToast] = useState<{ message: string; type: ToastType } | null>(null);
+
+    // Delete Confirmation State
+    const [deleteConfirmation, setDeleteConfirmation] = useState<{ isOpen: boolean; contactId: string | null; contactName: string | null }>({
+        isOpen: false,
+        contactId: null,
+        contactName: null
+    });
+    const [isDeleting, setIsDeleting] = useState(false);
 
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -208,6 +216,55 @@ export default function Messages({
         return (m.senderId === contact.pusherId) || (m.isMe && m.recipientId === contact.pusherId);
     });
 
+    const handleDeleteContact = (contactId: string, contactName: string, e: React.MouseEvent) => {
+        e.stopPropagation(); // Prevent selecting the contact
+        setDeleteConfirmation({
+            isOpen: true,
+            contactId,
+            contactName
+        });
+    };
+
+    const confirmDeleteContact = async () => {
+        if (!currentUserId || !deleteConfirmation.contactId) {
+            setToast({ message: "Error: Missing user or contact ID", type: "error" });
+            setDeleteConfirmation({ isOpen: false, contactId: null, contactName: null });
+            return;
+        }
+
+        // Clear selection immediately if deleting the currently selected contact
+        const isDeletingSelectedContact = selectedContactId === deleteConfirmation.contactId;
+        if (isDeletingSelectedContact) {
+            setSelectedContactId(null);
+        }
+
+        setIsDeleting(true);
+
+        try {
+            const deleteTimeout = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Request timed out")), 5000)
+            );
+
+            await Promise.race([
+                deleteDoc(doc(db, "users", currentUserId, "contacts", deleteConfirmation.contactId)),
+                deleteTimeout
+            ]);
+
+            setToast({ message: "Contact deleted", type: "success" });
+        } catch (error: any) {
+            if (error.message === "Request timed out") {
+                console.warn("Delete operation timed out (likely offline/slow network).");
+                setToast({ message: "Delete scheduled (offline mode).", type: "info" });
+            } else {
+                console.error("Error deleting contact:", error);
+                setToast({ message: "Failed to delete contact", type: "error" });
+            }
+        } finally {
+            setIsDeleting(false);
+            setDeleteConfirmation({ isOpen: false, contactId: null, contactName: null });
+        }
+    };
+
     const handleAddContact = async (e: React.FormEvent) => {
         e.preventDefault();
         console.log("Attempting to add contact:", { newContactName, newContactPusherId, currentUserId });
@@ -220,6 +277,18 @@ export default function Messages({
         if (!currentUserId) {
             console.error("No currentUserId found");
             setToast({ message: "You must be logged in to add contacts.", type: "error" });
+            return;
+        }
+
+        // Check for duplicates
+        if (contacts.some(c => c.pusherId === newContactPusherId)) {
+            setToast({ message: "This User ID is already in your contacts.", type: "warning" });
+            return;
+        }
+
+        // Prevent adding self
+        if (newContactPusherId === currentUserId) {
+            setToast({ message: "You cannot add yourself as a contact.", type: "warning" });
             return;
         }
 
@@ -428,6 +497,46 @@ export default function Messages({
                 </div>
             )}
 
+            {/* Delete Confirmation Modal */}
+            {deleteConfirmation.isOpen && (
+                <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+                    <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-sm overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="p-6 text-center">
+                            <div className="mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-red-100 dark:bg-red-900/30 mb-4">
+                                <Trash2 className="h-6 w-6 text-red-600 dark:text-red-400" />
+                            </div>
+                            <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-2">Delete Contact?</h3>
+                            <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
+                                Are you sure you want to delete <strong>{deleteConfirmation.contactName}</strong>? This action cannot be undone.
+                            </p>
+                            <div className="flex space-x-3">
+                                <button
+                                    onClick={() => setDeleteConfirmation({ isOpen: false, contactId: null, contactName: null })}
+                                    disabled={isDeleting}
+                                    className="flex-1 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={confirmDeleteContact}
+                                    disabled={isDeleting}
+                                    className="flex-1 flex items-center justify-center px-4 py-2 border border-transparent rounded-lg text-sm font-medium text-white bg-red-600 hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    {isDeleting ? (
+                                        <>
+                                            <Loader2 size={16} className="mr-2 animate-spin" />
+                                            Deleting...
+                                        </>
+                                    ) : (
+                                        "Delete"
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             {/* Left Sidebar: Contact List */}
             <div className={`w-full md:w-1/3 border-r border-gray-200 dark:border-gray-700 flex flex-col ${selectedContactId ? 'hidden md:flex' : 'flex'}`}>
                 {/* Header */}
@@ -464,7 +573,7 @@ export default function Messages({
                                 // Clear unread count
                                 setContacts(prev => prev.map(c => c.id === contact.id ? { ...c, unread: 0 } : c));
                             }}
-                            className={`flex items-center p-3 cursor-pointer transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50 ${selectedContactId === contact.id ? 'bg-blue-50 dark:bg-blue-900/20' : ''}`}
+                            className={`group flex items-center p-3 cursor-pointer transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50 ${selectedContactId === contact.id ? 'bg-blue-50 dark:bg-blue-900/20' : ''}`}
                         >
                             <img src={contact.avatar} alt={contact.name} className="w-12 h-12 rounded-full object-cover" />
                             <div className="ml-3 flex-1 min-w-0">
@@ -481,6 +590,13 @@ export default function Messages({
                                     )}
                                 </div>
                             </div>
+                            <button
+                                onClick={(e) => handleDeleteContact(contact.id, contact.name, e)}
+                                className="ml-2 p-2 text-gray-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
+                                title="Delete contact"
+                            >
+                                <Trash2 size={16} />
+                            </button>
                         </div>
                     ))}
                 </div>
